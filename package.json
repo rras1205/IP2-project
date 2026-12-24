@@ -1,0 +1,14 @@
+{
+  "name": "iris-incident-intelligence",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Incident knowledge management platform for application support teams",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  }
+}
