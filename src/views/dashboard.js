@@ -27,7 +27,15 @@ function dateLabel(month) {
 export function dashboardPage(db, user) {
   const total = db.prepare("SELECT COUNT(*) AS count FROM incidents").get().count;
   const resolved = db.prepare("SELECT COUNT(*) AS count FROM incidents WHERE status = 'Resolved'").get().count;
-  const escalated = db.prepare("SELECT COUNT(*) AS count FROM incidents WHERE status = 'Escalated'").get().count;
+  const escalated = db.prepare(`
+    SELECT COUNT(*) AS count FROM incidents
+    WHERE status IN ('Escalation Requested', 'Escalated') OR escalated_to <> ''
+  `).get().count;
+  const activeEscalations = db.prepare(`
+    SELECT COUNT(*) AS count FROM incidents
+    WHERE status <> 'Resolved'
+      AND (status IN ('Escalation Requested', 'Escalated') OR escalated_to <> '')
+  `).get().count;
   const resolutionCount = db.prepare("SELECT COUNT(*) AS count FROM resolutions").get().count;
   const categories = db.prepare(`
     SELECT category, COUNT(*) AS count FROM incidents GROUP BY category ORDER BY count DESC, category ASC
@@ -125,7 +133,7 @@ export function dashboardPage(db, user) {
     data: {
       labels: ["Resolved", "Escalated"],
       datasets: [{
-        data: [resolved, escalated],
+        data: [resolved, activeEscalations],
         backgroundColor: [CHART_COLORS[1], CHART_COLORS[4]],
         borderColor: "#ffffff",
         borderWidth: 2,
@@ -148,7 +156,7 @@ export function dashboardPage(db, user) {
       <section class="panel chart-panel"><h2>Monthly Incident Trend</h2>${chartCanvas("incident-trend-chart", "Monthly incident counts over the last six months", trendConfig)}<p class="muted small">Incidents grouped by creation month over the latest six months.</p></section>
       <section class="panel chart-panel"><h2>Incidents by Category</h2>${chartCanvas("incident-category-chart", "Distribution of incidents by category", categoryConfig)}</section>
       <section class="panel chart-panel"><h2>Frequent Root Causes</h2>${chartCanvas("incident-causes-chart", "The five most frequent recorded incident root causes", causeConfig)}</section>
-      <section class="panel chart-panel"><h2>Escalation Breakdown</h2>${chartCanvas("incident-escalation-chart", "Comparison of resolved and escalated incidents", escalationConfig)}</section>
+      <section class="panel chart-panel"><h2>Escalation Breakdown</h2>${chartCanvas("incident-escalation-chart", "Comparison of resolved incidents and unresolved escalations", escalationConfig)}<p class="muted small">Resolved incidents are excluded from the escalation slice.</p></section>
     </div>
     <section class="panel"><div class="section-heading"><h2>Recent incidents</h2><a href="/incidents">View all</a></div>${recent.length ? `<div class="record-list">${recent.map(incidentCard).join("")}</div>` : emptyState("No incidents have been recorded.")}</section>
     <p class="muted">Statistics are calculated from the current incident repository. Escalation rate: ${total ? Math.round((escalated / total) * 100) : 0}%.</p>`;

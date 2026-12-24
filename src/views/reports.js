@@ -59,6 +59,6 @@ export function executiveSummaryPage(user, report) {
     <section class="panel"><h2>High &amp; Critical Incident Breakdown</h2>${highCritical}</section>
     <section class="panel"><h2>Top 5 Recurring Root Causes</h2>${recurringCauses}</section>
     <section class="panel"><h2>Six-month Incident Trend</h2>${monthlyTrend}</section>
-    <p class="muted small">Resolution rate is resolved incidents divided by total incidents. Escalation percentage is incidents with status Escalated divided by total incidents. Preventative actions use lessons learned from published linked resolutions where available.</p>`;
+    <p class="muted small">Resolution rate is resolved incidents divided by total incidents. Escalation percentage counts incidents with a current escalation request or status, or a recorded escalation destination, divided by total incidents. Preventative actions use lessons learned from published linked resolutions where available.</p>`;
   return page(user, "Executive Management Summary", content, ["/reports.js"]);
 }

@@ -110,10 +110,11 @@ test("manager CSV exports include escalation details and aggregated root-cause k
     /^ticket_reference,title,category,severity,escalated_to,investigation_findings/m,
   );
   assert.match(escalationCsv, /SIM-1003/);
+  assert.match(escalationCsv, /BANK-SIM-2003/);
   assert.match(escalationCsv, /L3 Support/);
   assert.match(escalationCsv, /Reviewed the simulated record metadata and validation path/);
   assert.match(escalationCsv, /"'=ROOT-ESCALATED"/);
-  assert.equal(escalationCsv.trim().split(/\r?\n/).length, 3);
+  assert.equal(escalationCsv.trim().split(/\r?\n/).length, 4);
 
   const rootCauses = await fetch(`${baseUrl}/reports/root-causes.csv`, {
     headers: { Cookie: managerCookie },
@@ -188,5 +189,76 @@ test("all management reports are restricted to the Support Manager", async () =>
       headers: { Cookie: cookie },
     });
     assert.doesNotMatch(await incidents.text(), /Reports/);
+  }
+});
+
+test("dashboard and management summary handle an empty incident repository", async () => {
+  const managerCookie = await signInAs("support.manager");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("DELETE FROM incidents");
+
+    const dashboard = await fetch(`${baseUrl}/dashboard`, {
+      headers: { Cookie: managerCookie },
+    });
+    assert.equal(dashboard.status, 200);
+    const dashboardHtml = await dashboard.text();
+    assert.match(dashboardHtml, /Total incidents<\/span><strong>0<\/strong>/);
+    assert.doesNotMatch(dashboardHtml, /NaN|Infinity/);
+
+    const summary = await fetch(`${baseUrl}/reports/summary`, {
+      headers: { Cookie: managerCookie },
+    });
+    assert.equal(summary.status, 200);
+    const summaryHtml = await summary.text();
+    assert.match(summaryHtml, /Total incident volume<\/span><strong>0<\/strong>/);
+    assert.match(summaryHtml, /Resolution rate<\/span><strong>0\.0%<\/strong>/);
+    assert.match(summaryHtml, /Escalation percentage<\/span><strong>0\.0%<\/strong>/);
+    assert.doesNotMatch(summaryHtml, /NaN|Infinity/);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+});
+
+test("dashboard escalation doughnut keeps resolved and active incidents exclusive", async () => {
+  const managerCookie = await signInAs("support.manager");
+  const l2Id = db.prepare("SELECT id FROM users WHERE username = 'l2.engineer'").get().id;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("DELETE FROM incidents");
+    const insertIncident = db.prepare(`
+      INSERT INTO incidents (
+        title, category, severity, status, description, escalated_to, created_by
+      ) VALUES (?, ?, 'High', ?, ?, ?, ?)
+    `);
+    insertIncident.run(
+      "Resolved after escalation",
+      "Authentication",
+      "Resolved",
+      "A previously escalated incident.",
+      "L3 Support",
+      l2Id,
+    );
+    insertIncident.run(
+      "Active L1 escalation",
+      "Authentication",
+      "Open",
+      "An unresolved customer-support handoff.",
+      "L2 Support",
+      l2Id,
+    );
+
+    const dashboard = await fetch(`${baseUrl}/dashboard`, {
+      headers: { Cookie: managerCookie },
+    });
+    const html = await dashboard.text();
+    const chartData = [...html.matchAll(/data-chart="([^"]+)"/g)]
+      .map(([, value]) => JSON.parse(value.replaceAll("&quot;", '"')))
+      .find((config) => config.data.labels.includes("Escalated"));
+
+    assert.ok(chartData);
+    assert.deepEqual(chartData.data.datasets[0].data, [1, 1]);
+  } finally {
+    db.exec("ROLLBACK");
   }
 });

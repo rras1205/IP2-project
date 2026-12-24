@@ -51,4 +51,11 @@ test("validator reports required, minLength, maxLength, enum and regex failures"
     "Code has an invalid format.",
     "Required field is required.",
   ]);
+  assert.deepEqual(result.fieldErrors, {
+    name: "Name must be at least 2 characters.",
+    description: "Description must be 8 characters or fewer.",
+    role: "Select a valid role.",
+    code: "Code has an invalid format.",
+    requiredField: "Required field is required.",
+  });
 });

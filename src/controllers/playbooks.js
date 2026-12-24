@@ -31,11 +31,12 @@ const PLAYBOOK_SORT_OPTIONS = [
 ];
 
 const CATEGORIES = [
-  "Authentication",
-  "Onboarding",
-  "Data Synchronisation",
-  "Access",
-  "Other",
+  "eKYC & Onboarding",
+  "Authentication & Device Binding",
+  "DuitNow & Fund Transfers",
+  "Account & Core Banking Sync",
+  "Cards & Transaction Limits",
+  "Other / Unknown",
 ];
 const CLEAN_TEXT = ["stripControlCharacters"];
 const PLAYBOOK_FIELDS = {
@@ -163,12 +164,17 @@ export async function create(context) {
     rejectInvalidCsrf(context.response);
     return;
   }
-  const { values, errors } = validate(form, PLAYBOOK_FIELDS);
+  const { values, errors, fieldErrors } = validate(form, PLAYBOOK_FIELDS);
   if (errors.length) {
     sendHtml(
       context.response,
       400,
-      invalidPlaybookPage(context.user, errors, null),
+      invalidPlaybookPage(
+        context.user,
+        errors,
+        null,
+        playbookForm(formSession(context), values, CATEGORIES, fieldErrors),
+      ),
     );
     return;
   }
@@ -199,12 +205,22 @@ export async function update(context) {
     sendHtml(context.response, 404, missingPlaybookPage(context.user));
     return;
   }
-  const { values, errors } = validate(form, PLAYBOOK_FIELDS);
+  const { values, errors, fieldErrors } = validate(form, PLAYBOOK_FIELDS);
   if (errors.length) {
     sendHtml(
       context.response,
       400,
-      invalidPlaybookPage(context.user, errors, playbookId),
+      invalidPlaybookPage(
+        context.user,
+        errors,
+        playbookId,
+        playbookForm(
+          formSession(context),
+          { ...values, id: playbookId },
+          CATEGORIES,
+          fieldErrors,
+        ),
+      ),
     );
     return;
   }

@@ -34,11 +34,12 @@ import { redirect, sendHtml } from "../views/html.js";
 import { validate } from "../validator.js";
 
 const CATEGORIES = [
-  "Authentication",
-  "Onboarding",
-  "Data Synchronisation",
-  "Access",
-  "Other",
+  "eKYC & Onboarding",
+  "Authentication & Device Binding",
+  "DuitNow & Fund Transfers",
+  "Account & Core Banking Sync",
+  "Cards & Transaction Limits",
+  "Other / Unknown",
 ];
 const SEVERITIES = ["Low", "Medium", "High", "Critical"];
 const STATUSES = [
@@ -51,6 +52,7 @@ const STATUSES = [
 const EDITABLE_STATUSES = ["Open", "Investigating", "Resolved"];
 const ESCALATION_REQUESTED = "Escalation Requested";
 const WRITERS = ["L2", "L3"];
+const CREATORS = ["L1", "L2", "L3"];
 const INCIDENT_SORT_COLUMNS = Object.freeze({
   created_at: "incidents.created_at",
   updated_at: "incidents.updated_at",
@@ -96,7 +98,15 @@ const INCIDENT_FIELDS = {
   root_cause: { label: "Root cause", maxLength: 3000, sanitize: CLEAN_TEXT },
   resolution: { label: "Resolution", maxLength: 3000, sanitize: CLEAN_TEXT },
   workaround: { label: "Workaround", maxLength: 2000, sanitize: CLEAN_TEXT },
+  customer_advice: { label: "Customer-facing advice / script", maxLength: 2000, sanitize: CLEAN_TEXT },
   lessons_learned: { label: "Lessons learned", maxLength: 2000, sanitize: CLEAN_TEXT },
+};
+const L1_INCIDENT_FIELDS = {
+  ticket_reference: INCIDENT_FIELDS.ticket_reference,
+  title: INCIDENT_FIELDS.title,
+  category: INCIDENT_FIELDS.category,
+  severity: INCIDENT_FIELDS.severity,
+  description: INCIDENT_FIELDS.description,
 };
 const ESCALATION_REQUEST_FIELDS = {
   reason: {
@@ -128,6 +138,22 @@ const ESCALATION_FEEDBACK_FIELDS = {
     sanitize: CLEAN_TEXT,
   },
 };
+const L1_ESCALATION_FIELDS = {
+  reason: {
+    label: "Reason for L2 support",
+    required: true,
+    minLength: 3,
+    maxLength: 2000,
+    sanitize: CLEAN_TEXT,
+  },
+  steps_attempted: {
+    label: "Customer-safe checks already completed",
+    required: true,
+    minLength: 3,
+    maxLength: 2000,
+    sanitize: CLEAN_TEXT,
+  },
+};
 
 function statusOptionsFor(incident) {
   if (incident.status === ESCALATION_REQUESTED) return [ESCALATION_REQUESTED];
@@ -150,6 +176,10 @@ function withTransaction(db, callback) {
 
 function canWrite(context) {
   return requireRole(context, WRITERS);
+}
+
+function canCreate(context) {
+  return requireRole(context, CREATORS);
 }
 
 function formSession(context) {
@@ -177,9 +207,9 @@ export function list(context) {
   const query = (
     context.url.searchParams.get("q") || ""
   ).trim().slice(0, 120);
-  let assignmentFilter = normalizeIncidentAssignmentFilter(
-    context.url.searchParams.get("assignment"),
-  );
+  let assignmentFilter = context.user.role === "L1"
+    ? "all"
+    : normalizeIncidentAssignmentFilter(context.url.searchParams.get("assignment"));
   if (assignmentFilter === "pending" && context.user.role !== "L3") {
     assignmentFilter = "all";
   }
@@ -204,13 +234,20 @@ export function list(context) {
       options,
       assignmentFilter,
       context.user.id,
+      context.user.role === "L1" ? context.user.id : null,
     ));
   } else {
+    const conditions = filter.sql ? [filter.sql] : [];
+    const params = [...filter.params];
+    if (context.user.role === "L1") {
+      conditions.push("incidents.created_by = ?");
+      params.push(context.user.id);
+    }
     const total = context.db
       .prepare(
-        `SELECT COUNT(*) AS count FROM incidents${filter.sql ? ` WHERE ${filter.sql}` : ""}`,
+        `SELECT COUNT(*) AS count FROM incidents${conditions.length ? ` WHERE ${conditions.join(" AND ")}` : ""}`,
       )
-      .get(...filter.params).count;
+      .get(...params).count;
     pagination = paginationForTotal(options, total);
     const orderBy = orderByClause(
       pagination,
@@ -222,11 +259,11 @@ export function list(context) {
         SELECT incidents.*, assignee.display_name AS assigned_to_name
         FROM incidents
         LEFT JOIN users AS assignee ON assignee.id = incidents.assigned_to
-        ${filter.sql ? `WHERE ${filter.sql}` : ""}
+        ${conditions.length ? `WHERE ${conditions.join(" AND ")}` : ""}
         ORDER BY ${orderBy}
         LIMIT ? OFFSET ?
       `)
-      .all(...filter.params, pagination.limit, pagination.offset);
+      .all(...params, pagination.limit, pagination.offset);
   }
   const sortOptions = query
     ? [["relevance", "Relevance"], ...INCIDENT_SORT_OPTIONS]
@@ -246,13 +283,32 @@ export function list(context) {
 }
 
 export function newForm(context) {
-  if (!canWrite(context)) return;
+  if (!canCreate(context)) return;
+  const triageId = Number(context.url.searchParams.get("triage_call_id"));
+  let incident = {};
+  if (Number.isSafeInteger(triageId) && triageId > 0) {
+    const triage = context.db.prepare(`
+      SELECT title, category, summary, reproduction_steps
+      FROM support_call_triages
+      WHERE id = ? AND created_by = ?
+    `).get(triageId, context.user.id);
+    if (!triage) {
+      sendHtml(context.response, 404, missingIncidentPage(context.user));
+      return;
+    }
+    incident = {
+      title: triage.title,
+      category: triage.category,
+      severity: "Medium",
+      description: `Call summary:\n${triage.summary}\n\nReported reproduction steps:\n${triage.reproduction_steps}`,
+    };
+  }
   sendHtml(
     context.response,
     200,
     incidentForm(
       formSession(context),
-      {},
+      incident,
       CATEGORIES,
       SEVERITIES,
       EDITABLE_STATUSES,
@@ -271,6 +327,10 @@ export function detail(context) {
     )
     .get(Number(context.params.id));
   if (!incident) {
+    sendHtml(context.response, 404, missingIncidentPage(context.user));
+    return;
+  }
+  if (context.user.role === "L1" && incident.created_by !== context.user.id) {
     sendHtml(context.response, 404, missingIncidentPage(context.user));
     return;
   }
@@ -663,6 +723,74 @@ export async function requestEscalation(context) {
   redirect(context.response, `/incidents/${incidentId}`);
 }
 
+export async function escalateToL2(context) {
+  if (!requireRole(context, ["L1"])) return;
+  const form = await readForm(context.request);
+  if (!validCsrfToken(form, context.session)) {
+    rejectInvalidCsrf(context.response);
+    return;
+  }
+  const incidentId = Number(context.params.id);
+  const { values, errors } = validate(form, L1_ESCALATION_FIELDS);
+  if (errors.length) {
+    sendEscalationError(context, incidentId, 400, errors.join(" "));
+    return;
+  }
+
+  const outcome = withTransaction(context.db, () => {
+    const incident = context.db
+      .prepare("SELECT id, created_by, status, escalated_to FROM incidents WHERE id = ?")
+      .get(incidentId);
+    if (!incident || incident.created_by !== context.user.id) return "missing";
+    if (!["Open", "Investigating"].includes(incident.status)) return "invalid-state";
+    if (incident.escalated_to === "L2 Support") return "already-escalated";
+
+    const assignee = context.db.prepare(`
+      SELECT users.id
+      FROM users
+      LEFT JOIN incidents
+        ON incidents.assigned_to = users.id AND incidents.status <> 'Resolved'
+      WHERE users.role = 'L2'
+      GROUP BY users.id
+      ORDER BY COUNT(incidents.id), users.id
+      LIMIT 1
+    `).get();
+    if (!assignee) throw new Error("Cannot escalate a customer issue: no L2 engineer is configured.");
+
+    context.db.prepare(`
+      UPDATE incidents
+      SET assigned_to = ?, escalated_to = 'L2 Support', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(assignee.id, incidentId);
+    context.db.prepare(`
+      INSERT INTO incident_notes (incident_id, author_id, note_type, content)
+      VALUES (?, ?, 'Escalation Note', ?)
+    `).run(
+      incidentId,
+      context.user.id,
+      `Escalated to L2. Reason: ${values.reason}\nCustomer-safe checks completed: ${values.steps_attempted}`,
+    );
+    return "ok";
+  });
+
+  if (outcome === "missing") {
+    sendHtml(context.response, 404, missingIncidentPage(context.user));
+    return;
+  }
+  if (outcome === "invalid-state" || outcome === "already-escalated") {
+    sendEscalationError(
+      context,
+      incidentId,
+      409,
+      outcome === "already-escalated"
+        ? "This customer issue has already been escalated to L2."
+        : "Only open or investigating customer issues can be escalated to L2.",
+    );
+    return;
+  }
+  redirect(context.response, `/incidents/${incidentId}`);
+}
+
 export async function acceptEscalation(context) {
   if (!requireRole(context, ["L3"])) return;
   const form = await readForm(context.request);
@@ -848,21 +976,39 @@ export async function assign(context) {
 }
 
 export async function create(context) {
-  if (!canWrite(context)) return;
+  if (!canCreate(context)) return;
   const form = await readForm(context.request);
   if (!validCsrfToken(form, context.session)) {
     rejectInvalidCsrf(context.response);
     return;
   }
-  const { values, errors } = validate(form, INCIDENT_FIELDS);
-  if (!EDITABLE_STATUSES.includes(values.status)) {
-    errors.push("Escalation statuses are managed by the escalation workflow.");
+  const isL1 = context.user.role === "L1";
+  const { values, errors, fieldErrors } = validate(
+    form,
+    isL1 ? L1_INCIDENT_FIELDS : INCIDENT_FIELDS,
+  );
+  if (!isL1 && !EDITABLE_STATUSES.includes(values.status)) {
+    const message = "Escalation statuses are managed by the escalation workflow.";
+    errors.push(message);
+    fieldErrors.status = message;
   }
   if (errors.length) {
     sendHtml(
       context.response,
       400,
-      invalidIncidentPage(context.user, errors, null),
+      invalidIncidentPage(
+        context.user,
+        errors,
+        null,
+        incidentForm(
+          formSession(context),
+          values,
+          CATEGORIES,
+          SEVERITIES,
+          EDITABLE_STATUSES,
+          fieldErrors,
+        ),
+      ),
     );
     return;
   }
@@ -870,22 +1016,23 @@ export async function create(context) {
     .prepare(`
       INSERT INTO incidents (
         ticket_reference, title, category, severity, status, description,
-        investigation_notes, root_cause, resolution, workaround, lessons_learned,
-        created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        investigation_notes, root_cause, resolution, workaround, customer_advice,
+        lessons_learned, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     .run(
       values.ticket_reference,
       values.title,
       values.category,
       values.severity,
-      values.status,
+      isL1 ? "Open" : values.status,
       values.description,
-      values.investigation_notes,
-      values.root_cause,
-      values.resolution,
-      values.workaround,
-      values.lessons_learned,
+      values.investigation_notes || "",
+      values.root_cause || "",
+      values.resolution || "",
+      values.workaround || "",
+      values.customer_advice || "",
+      values.lessons_learned || "",
       context.user.id,
     );
   redirect(context.response, `/incidents/${Number(result.lastInsertRowid)}`);
@@ -906,12 +1053,24 @@ export async function update(context) {
     sendHtml(context.response, 404, missingIncidentPage(context.user));
     return;
   }
-  const { values, errors } = validate(form, INCIDENT_FIELDS);
+  const { values, errors, fieldErrors } = validate(form, INCIDENT_FIELDS);
   if (errors.length) {
     sendHtml(
       context.response,
       400,
-      invalidIncidentPage(context.user, errors, incidentId),
+      invalidIncidentPage(
+        context.user,
+        errors,
+        incidentId,
+        incidentForm(
+          formSession(context),
+          { ...values, id: incidentId },
+          CATEGORIES,
+          SEVERITIES,
+          statusOptionsFor(existing),
+          fieldErrors,
+        ),
+      ),
     );
     return;
   }
@@ -922,13 +1081,23 @@ export async function update(context) {
       existing.status !== ESCALATION_REQUESTED) ||
     (values.status === "Escalated" && existing.status !== "Escalated")
   ) {
+    const message = "Escalation statuses can only be changed through the escalation workflow.";
+    fieldErrors.status = message;
     sendHtml(
       context.response,
       400,
       invalidIncidentPage(
         context.user,
-        ["Escalation statuses can only be changed through the escalation workflow."],
+        [message],
         incidentId,
+        incidentForm(
+          formSession(context),
+          { ...values, id: incidentId },
+          CATEGORIES,
+          SEVERITIES,
+          statusOptionsFor(existing),
+          fieldErrors,
+        ),
       ),
     );
     return;
@@ -938,7 +1107,7 @@ export async function update(context) {
       .prepare(`
         UPDATE incidents SET ticket_reference=?, title=?, category=?, severity=?,
           status=?, description=?, investigation_notes=?, root_cause=?, resolution=?,
-          workaround=?, lessons_learned=?, updated_at=CURRENT_TIMESTAMP
+          workaround=?, customer_advice=?, lessons_learned=?, updated_at=CURRENT_TIMESTAMP
         WHERE id=? AND status=?
       `)
       .run(
@@ -952,6 +1121,7 @@ export async function update(context) {
         values.root_cause,
         values.resolution,
         values.workaround,
+        values.customer_advice,
         values.lessons_learned,
         incidentId,
         existing.status,
@@ -969,13 +1139,23 @@ export async function update(context) {
     return true;
   });
   if (!updated) {
+    const message = "The incident status changed while you were editing. Reload and try again.";
+    fieldErrors.status = message;
     sendHtml(
       context.response,
       409,
       invalidIncidentPage(
         context.user,
-        ["The incident status changed while you were editing. Reload and try again."],
+        [message],
         incidentId,
+        incidentForm(
+          formSession(context),
+          { ...values, id: incidentId },
+          CATEGORIES,
+          SEVERITIES,
+          statusOptionsFor(existing),
+          fieldErrors,
+        ),
       ),
     );
     return;

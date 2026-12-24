@@ -73,7 +73,7 @@ test("L2 can record and search an incident; user content is escaped", async () =
       _csrf: csrfToken,
       ticket_reference: "=1+1",
       title,
-      category: "Other",
+      category: "Cards & Transaction Limits",
       severity: "Low",
       status: "Open",
       description: "Test incident content",
@@ -185,7 +185,7 @@ test("L3 can maintain playbooks and resolutions and view similar incidents", asy
     body: new URLSearchParams({
       _csrf: csrfToken,
       title: "Test authentication playbook",
-      category: "Authentication",
+      category: "Authentication & Device Binding",
       investigation_steps: "Check the session token.",
       common_root_causes: "Expired token",
       escalation_guidance: "Escalate repeated failures.",
@@ -255,7 +255,7 @@ test("requests without a valid CSRF token cannot create records", async () => {
     },
     body: new URLSearchParams({
       title: "Invalid form",
-      category: "Authentication",
+      category: "Authentication & Device Binding",
       investigation_steps: "No token",
     }),
   });
@@ -264,6 +264,29 @@ test("requests without a valid CSRF token cannot create records", async () => {
     db.prepare("SELECT COUNT(*) AS count FROM playbooks WHERE title = 'Invalid form'").get().count,
     0,
   );
+});
+
+test("form routes reject unsupported content types and oversized bodies", async () => {
+  const { cookie } = await login("l2.engineer");
+  const unsupported = await fetch(`${baseUrl}/incidents`, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ title: "Not a form submission" }),
+  });
+  assert.equal(unsupported.status, 415);
+
+  const oversized = await fetch(`${baseUrl}/incidents`, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: "x".repeat(64 * 1024 + 1),
+  });
+  assert.equal(oversized.status, 413);
 });
 
 test("incident, playbook and resolution forms reject invalid values", async () => {
@@ -280,14 +303,18 @@ test("incident, playbook and resolution forms reject invalid values", async () =
     body: new URLSearchParams({
       _csrf: csrfToken,
       title: "x",
-      category: "Authentication",
+      category: "Authentication & Device Binding",
       severity: "Low",
       status: "Open",
       description: "short",
     }),
   });
   assert.equal(incident.status, 400);
-  assert.match(await incident.text(), /Title must be at least 3 characters/);
+  const incidentHtml = await incident.text();
+  assert.match(incidentHtml, /Title must be at least 3 characters/);
+  assert.match(incidentHtml, /aria-describedby="title-error"/);
+  assert.match(incidentHtml, /id="title-error"/);
+  assert.match(incidentHtml, /role="alert"/);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM incidents").get().count, incidentCount);
 
   const playbook = await fetch(`${baseUrl}/playbooks`, {
@@ -300,12 +327,15 @@ test("incident, playbook and resolution forms reject invalid values", async () =
     body: new URLSearchParams({
       _csrf: csrfToken,
       title: "AB",
-      category: "Authentication",
+      category: "Authentication & Device Binding",
       investigation_steps: "short",
     }),
   });
   assert.equal(playbook.status, 400);
-  assert.match(await playbook.text(), /Investigation steps must be at least 10 characters/);
+  const playbookHtml = await playbook.text();
+  assert.match(playbookHtml, /Investigation steps must be at least 10 characters/);
+  assert.match(playbookHtml, /aria-describedby="investigation_steps-error"/);
+  assert.match(playbookHtml, /id="investigation_steps-error"/);
 
   const resolution = await fetch(`${baseUrl}/resolutions`, {
     method: "POST",
@@ -325,6 +355,8 @@ test("incident, playbook and resolution forms reject invalid values", async () =
   assert.equal(resolution.status, 400);
   const resolutionHtml = await resolution.text();
   assert.match(resolutionHtml, /Select a valid incident/);
+  assert.match(resolutionHtml, /aria-describedby="incident_id-error"/);
+  assert.match(resolutionHtml, /id="incident_id-error"/);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM resolutions").get().count, resolutionCount);
 });
 

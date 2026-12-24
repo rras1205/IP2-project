@@ -2,8 +2,10 @@ import * as analytics from "./controllers/analytics.js";
 import * as auth from "./controllers/auth.js";
 import * as incidents from "./controllers/incidents.js";
 import * as knowledge from "./controllers/knowledge.js";
+import * as logAnalyzer from "./controllers/log-analyzer.js";
 import * as playbooks from "./controllers/playbooks.js";
 import * as resolutions from "./controllers/resolutions.js";
+import * as supportCallTriage from "./controllers/support-call-triage.js";
 import { requireAuthenticated } from "./middleware/authentication.js";
 import {
   notice,
@@ -18,6 +20,7 @@ const routeMap = [
   { method: "GET", pattern: /^\/vendor\/chart\.umd\.min\.js$/, public: true, asset: "chart" },
   { method: "GET", pattern: /^\/dashboard\.js$/, public: true, asset: "dashboard" },
   { method: "GET", pattern: /^\/reports\.js$/, public: true, asset: "reports" },
+  { method: "GET", pattern: /^\/support-call-triage\.js$/, public: true, asset: "supportCallTriage" },
   { method: "GET", pattern: /^\/login$/, public: true, createSession: true, handler: auth.showLogin },
   { method: "POST", pattern: /^\/login$/, public: true, handler: auth.login },
   { method: "POST", pattern: /^\/logout$/, handler: auth.logout },
@@ -28,6 +31,10 @@ const routeMap = [
   { method: "GET", pattern: /^\/reports\/root-causes\.csv$/, handler: analytics.rootCauseReportCsv },
   { method: "GET", pattern: /^\/reports\/summary$/, handler: analytics.managementSummary },
   { method: "GET", pattern: /^\/search$/, handler: knowledge.search },
+  { method: "GET", pattern: /^\/triage\/call$/, handler: supportCallTriage.show },
+  { method: "POST", pattern: /^\/triage\/call$/, handler: supportCallTriage.analyze },
+  { method: "GET", pattern: /^\/tools\/log-analyzer$/, handler: logAnalyzer.show },
+  { method: "POST", pattern: /^\/tools\/log-analyzer$/, handler: logAnalyzer.analyze },
   { method: "GET", pattern: /^\/incidents$/, handler: incidents.list },
   { method: "GET", pattern: /^\/incidents\/new$/, handler: incidents.newForm },
   { method: "GET", pattern: /^\/incidents\/(?<id>\d+)(?:\/(?<action>edit|update))?$/, handler: incidents.detail },
@@ -38,6 +45,7 @@ const routeMap = [
   { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/parent$/, handler: incidents.linkParentIncident },
   { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/playbooks\/(?<playbookId>\d+)$/, handler: incidents.linkPlaybook },
   { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/escalate$/, handler: incidents.requestEscalation },
+  { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/escalate-l2$/, handler: incidents.escalateToL2 },
   { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/escalation\/accept$/, handler: incidents.acceptEscalation },
   { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/escalation\/reject$/, handler: incidents.rejectEscalation },
   { method: "POST", pattern: /^\/incidents\/(?<id>\d+)\/update$/, handler: incidents.update },

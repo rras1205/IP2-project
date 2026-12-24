@@ -216,6 +216,7 @@ export function searchIncidentPage(
   options,
   assignmentFilter = "all",
   userId = null,
+  ownerId = null,
 ) {
   const term = query.trim().slice(0, 120);
   const tokens = term.match(/[\p{L}\p{N}]+/gu) || [];
@@ -228,6 +229,10 @@ export function searchIncidentPage(
   const filter = incidentAssignmentCondition(assignmentFilter, userId);
   const conditions = ["incidents_fts MATCH ?", filter.sql].filter(Boolean);
   const params = [matchExpression, ...filter.params];
+  if (ownerId !== null) {
+    conditions.push("incidents.created_by = ?");
+    params.push(ownerId);
+  }
   const total = db
     .prepare(`
       SELECT COUNT(*) AS count

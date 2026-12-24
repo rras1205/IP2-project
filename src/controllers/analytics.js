@@ -124,7 +124,6 @@ export function escalationReport(context) {
     LEFT JOIN (
       SELECT incident_id, MAX(id) AS escalation_id
       FROM incident_escalations
-      WHERE status = 'Accepted'
       GROUP BY incident_id
     ) AS latest_escalation ON latest_escalation.incident_id = incidents.id
     LEFT JOIN incident_escalations AS escalation
@@ -132,7 +131,8 @@ export function escalationReport(context) {
     LEFT JOIN users AS target ON target.id = escalation.target_l3_id
     LEFT JOIN users AS responder ON responder.id = escalation.responded_by
     LEFT JOIN users AS assignee ON assignee.id = incidents.assigned_to
-    WHERE incidents.status = 'Escalated'
+    WHERE incidents.status IN ('Escalation Requested', 'Escalated')
+      OR incidents.escalated_to <> ''
     ORDER BY incidents.updated_at DESC, incidents.id DESC
   `).all();
   csvResponse(
@@ -172,7 +172,10 @@ export function managementSummary(context) {
   const counts = context.db.prepare(`
     SELECT COUNT(*) AS total,
       SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) AS resolved,
-      SUM(CASE WHEN status = 'Escalated' THEN 1 ELSE 0 END) AS escalated
+      SUM(CASE
+        WHEN status IN ('Escalation Requested', 'Escalated') OR escalated_to <> ''
+        THEN 1 ELSE 0
+      END) AS escalated
     FROM incidents
   `).get();
   const total = counts.total;

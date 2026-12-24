@@ -38,6 +38,14 @@ function matchesPattern(value, pattern) {
 export function validate(data, schema) {
   const values = {};
   const errors = [];
+  const fieldErrors = {};
+
+  function addError(name, message) {
+    errors.push(message);
+    fieldErrors[name] = fieldErrors[name]
+      ? `${fieldErrors[name]} ${message}`
+      : message;
+  }
 
   for (const [name, rules] of Object.entries(schema)) {
     const value = sanitizeValue(data[name], rules.sanitize);
@@ -45,26 +53,26 @@ export function validate(data, schema) {
     values[name] = value;
 
     if (rules.required && !value) {
-      errors.push(`${label} is required.`);
+      addError(name, `${label} is required.`);
       continue;
     }
     if (!value) continue;
 
     if (rules.minLength !== undefined && value.length < rules.minLength) {
-      errors.push(`${label} must be at least ${rules.minLength} characters.`);
+      addError(name, `${label} must be at least ${rules.minLength} characters.`);
     }
     if (rules.maxLength !== undefined && value.length > rules.maxLength) {
-      errors.push(`${label} must be ${rules.maxLength} characters or fewer.`);
+      addError(name, `${label} must be ${rules.maxLength} characters or fewer.`);
     }
     if (rules.enum && !rules.enum.includes(value)) {
-      errors.push(`Select a valid ${label.toLowerCase()}.`);
+      addError(name, `Select a valid ${label.toLowerCase()}.`);
     }
     if (rules.regex && !matchesPattern(value, rules.regex)) {
-      errors.push(rules.regexMessage || `${label} has an invalid format.`);
+      addError(name, rules.regexMessage || `${label} has an invalid format.`);
     }
   }
 
-  return { values, errors };
+  return { values, errors, fieldErrors };
 }
 
 export const sanitizers = builtInSanitizers;

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
+    "start:audio-demo": "sh scripts/start-audio-demo.sh",
     "test": "node --test"
   }
 }

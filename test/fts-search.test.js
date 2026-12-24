@@ -121,7 +121,11 @@ test("similar incidents remove stop words, weight title over root cause and thre
     const rootCauseMatchId = Number(
       insert.run("baseline title", "neutral context", "quantum").lastInsertRowid,
     );
-    insert.run("baseline title", "descriptionterm", "baseline cause");
+    const weakMatchId = Number(
+      insert.run("baseline title", "descriptionterm", "baseline cause").lastInsertRowid,
+    );
+    db.prepare("UPDATE incidents SET category = 'Unrelated test category' WHERE id = ?")
+      .run(weakMatchId);
     insert.run("the and of", "is it a", "with the");
 
     const current = db.prepare("SELECT * FROM incidents WHERE id = ?").get(currentId);

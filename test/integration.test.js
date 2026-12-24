@@ -116,7 +116,7 @@ test("L2 users cannot access the manager dashboard or create playbooks", async (
     body: new URLSearchParams({
       _csrf: csrfToken,
       title: "L2 should not create this playbook",
-      category: "Authentication",
+      category: "Authentication & Device Binding",
       investigation_steps: "This request must be rejected by role authorization.",
     }),
   });
@@ -142,7 +142,7 @@ test("an L2 user can create an incident and retrieve it by ID", async () => {
       _csrf: csrfToken,
       ticket_reference: "TEST-IRIS-001",
       title,
-      category: "Other",
+      category: "Cards & Transaction Limits",
       severity: "Low",
       status: "Open",
       description: "Created by the integration test suite.",

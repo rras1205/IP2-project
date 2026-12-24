@@ -67,7 +67,7 @@ async function createIncident(user, ticketReference, title) {
       _csrf: user.csrfToken,
       ticket_reference: ticketReference,
       title,
-      category: "Other",
+      category: "Cards & Transaction Limits",
       severity: "High",
       status: "Open",
       description: `Details for ${title} with enough information to be valid.`,

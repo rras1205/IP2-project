@@ -14,7 +14,9 @@ export function escapeHtml(value) {
 export function page(user, title, content, scripts = []) {
   const nav = user
     ? `<header class="topbar"><a class="brand" href="/">IRIS</a><nav aria-label="Main navigation">
-        <a href="/incidents">Incidents</a><a href="/playbooks">Playbooks</a>
+        <a href="/incidents">${user.role === "L1" ? "My customer issues" : "Incidents"}</a><a href="/playbooks">Playbooks</a>
+        <a href="/triage/call">Call triage</a>
+        ${["L2", "L3"].includes(user.role) ? '<a href="/tools/log-analyzer">Log analyzer</a>' : ""}
         <a href="/resolutions">Resolutions</a><a href="/search">Knowledge search</a>
         ${user.role === "Manager" ? '<a href="/dashboard">Analytics</a><details class="nav-dropdown"><summary>Reports</summary><div class="nav-dropdown-menu"><a href="/reports/summary">Executive summary</a><a href="/reports/incidents.csv">Incident export (CSV)</a><a href="/reports/escalations.csv">Escalation export (CSV)</a><a href="/reports/root-causes.csv">Root-cause export (CSV)</a></div></details>' : ""}
       </nav><div class="user-menu"><span>${escapeHtml(user.display_name)} · ${escapeHtml(roleLabel(user.role))}</span>
@@ -29,14 +31,18 @@ export function page(user, title, content, scripts = []) {
 
 function roleLabel(role) {
   return (
-    { L2: "L2 Support Engineer", L3: "L3 Support Engineer", Manager: "Support Manager" }[
+    { L1: "Customer Support Agent (L1)", L2: "L2 Support Engineer", L3: "L3 Support Engineer", Manager: "Support Manager" }[
       role
     ] || role
   );
 }
 
 export function notice(message, kind = "info") {
-  return message ? `<p class="notice ${kind}" role="status">${escapeHtml(message)}</p>` : "";
+  const role = kind === "error" ? "alert" : "status";
+  const live = kind === "error" ? "assertive" : "polite";
+  return message
+    ? `<p class="notice ${kind}" role="${role}" aria-live="${live}">${escapeHtml(message)}</p>`
+    : "";
 }
 
 export function emptyState(message) {
@@ -46,6 +52,14 @@ export function emptyState(message) {
 export function field(name, label, value = "", options = {}) {
   const required = options.required ? " required" : "";
   const maxLength = options.maxLength || 2000;
+  const id = options.id || name;
+  const errorId = `${id}-error`;
+  const error = options.error
+    ? `<span class="field-error" id="${escapeHtml(errorId)}">${escapeHtml(options.error)}</span>`
+    : "";
+  const accessibility = options.error
+    ? ` aria-invalid="true" aria-describedby="${escapeHtml(errorId)}"`
+    : "";
   if (options.select) {
     const choices = options.select
       .map(
@@ -53,12 +67,12 @@ export function field(name, label, value = "", options = {}) {
           `<option value="${escapeHtml(choice)}"${choice === value ? " selected" : ""}>${escapeHtml(choice)}</option>`,
       )
       .join("");
-    return `<label>${escapeHtml(label)}<select name="${escapeHtml(name)}"${required}>${choices}</select></label>`;
+    return `<div class="field"><label for="${escapeHtml(id)}">${escapeHtml(label)}</label><select id="${escapeHtml(id)}" name="${escapeHtml(name)}"${required}${accessibility}>${choices}</select>${error}</div>`;
   }
   if (options.textarea) {
-    return `<label>${escapeHtml(label)}<textarea name="${escapeHtml(name)}" rows="${options.rows || 4}" maxlength="${maxLength}"${required}>${escapeHtml(value)}</textarea></label>`;
+    return `<div class="field"><label for="${escapeHtml(id)}">${escapeHtml(label)}</label><textarea id="${escapeHtml(id)}" name="${escapeHtml(name)}" rows="${options.rows || 4}" maxlength="${maxLength}"${required}${accessibility}>${escapeHtml(value)}</textarea>${error}</div>`;
   }
-  return `<label>${escapeHtml(label)}<input name="${escapeHtml(name)}" value="${escapeHtml(value)}" maxlength="${maxLength}"${required}></label>`;
+  return `<div class="field"><label for="${escapeHtml(id)}">${escapeHtml(label)}</label><input id="${escapeHtml(id)}" name="${escapeHtml(name)}" value="${escapeHtml(value)}" maxlength="${maxLength}"${required}${accessibility}>${error}</div>`;
 }
 
 export function csrfInput(session) {

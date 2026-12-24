@@ -19,6 +19,7 @@ function incidentTableSql(tableName, ifNotExists = false) {
       root_cause TEXT NOT NULL DEFAULT '',
       resolution TEXT NOT NULL DEFAULT '',
       workaround TEXT NOT NULL DEFAULT '',
+      customer_advice TEXT NOT NULL DEFAULT '',
       lessons_learned TEXT NOT NULL DEFAULT '',
       escalated_to TEXT NOT NULL DEFAULT '',
       assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -38,7 +39,7 @@ const schema = `
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     display_name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('L2', 'L3', 'Manager')),
+    role TEXT NOT NULL CHECK (role IN ('L1', 'L2', 'L3', 'Manager')),
     password_hash TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
@@ -132,6 +133,22 @@ const schema = `
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS support_call_triages (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    reproduction_steps TEXT NOT NULL,
+    symptoms TEXT NOT NULL,
+    error_messages TEXT NOT NULL,
+    sentiment TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    playbook_id INTEGER REFERENCES playbooks(id) ON DELETE SET NULL,
+    resolution_id INTEGER REFERENCES resolutions(id) ON DELETE SET NULL,
+    created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE INDEX IF NOT EXISTS incidents_category_idx ON incidents(category);
   CREATE INDEX IF NOT EXISTS incidents_status_idx ON incidents(status);
   CREATE INDEX IF NOT EXISTS incident_notes_activity_idx
@@ -141,16 +158,22 @@ const schema = `
   CREATE UNIQUE INDEX IF NOT EXISTS incident_escalations_one_pending_idx
     ON incident_escalations(incident_id) WHERE status = 'Requested';
   CREATE INDEX IF NOT EXISTS resolutions_incident_idx ON resolutions(incident_id);
+  CREATE INDEX IF NOT EXISTS support_call_triages_creator_idx
+    ON support_call_triages(created_by, created_at);
   CREATE INDEX IF NOT EXISTS sessions_expiration_idx ON sessions(expires_at);
   CREATE INDEX IF NOT EXISTS login_attempts_ip_time_idx ON login_attempts(ip_address, attempted_at);
 `;
 
 const FTS_MIGRATION = "fts5_knowledge_search_v1";
+const USER_ROLE_MIGRATION = "customer_support_l1_role_v1";
+const INCIDENT_ADVICE_MIGRATION = "incident_customer_advice_v1";
+const INCIDENT_CATEGORY_MIGRATION = "digital_banking_categories_v1";
 const INCIDENT_ASSIGNMENT_MIGRATION = "incident_assignment_v1";
 const INCIDENT_ESCALATION_MIGRATION = "incident_escalation_workflow_v1";
 const INCIDENT_PARENT_CHILD_MIGRATION = "incident_parent_child_v1";
 const RESOLUTION_REVIEW_MIGRATION = "resolution_review_lifecycle_v1";
 const PLAYBOOK_FEEDBACK_MIGRATION = "playbook_feedback_counters_v1";
+const BANKING_DEMO_SEED_MIGRATION = "digital_banking_demo_seed_v1";
 const ftsSchema = `
   CREATE VIRTUAL TABLE IF NOT EXISTS incidents_fts USING fts5(
     title, category, description, investigation_notes, root_cause, resolution,
@@ -227,14 +250,109 @@ export function openDatabase(path = process.env.IRIS_DB || "data/iris.db") {
 
   const db = new DatabaseSync(path);
   db.exec(schema);
+  migrateUserRoles(db);
   migrateIncidentAssignment(db);
   migrateIncidentEscalationStatus(db);
+  migrateIncidentCustomerAdvice(db);
+  migrateIncidentCategories(db);
   migrateIncidentParentChild(db);
   migrateResolutionReviewStatus(db);
   migratePlaybookFeedback(db);
   migrateFtsSearch(db);
   seedDatabase(db);
+  seedBankingDemoData(db);
   return db;
+}
+
+function migrationApplied(db, name) {
+  return db.prepare("SELECT name FROM schema_migrations WHERE name = ?").get(name);
+}
+
+function migrateUserRoles(db) {
+  if (migrationApplied(db, USER_ROLE_MIGRATION)) return;
+  const table = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+    .get();
+  if (table.sql.includes("'L1'")) {
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(USER_ROLE_MIGRATION);
+    return;
+  }
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+      CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('L1', 'L2', 'L3', 'Manager')),
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO users_new (id, username, display_name, role, password_hash, created_at)
+      SELECT id, username, display_name, role, password_hash, created_at FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_new RENAME TO users;
+    `);
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(USER_ROLE_MIGRATION);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+function migrateIncidentCustomerAdvice(db) {
+  if (migrationApplied(db, INCIDENT_ADVICE_MIGRATION)) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const columns = db.prepare("PRAGMA table_info(incidents)").all();
+    if (!columns.some((column) => column.name === "customer_advice")) {
+      db.exec(`
+        ALTER TABLE incidents
+        ADD COLUMN customer_advice TEXT NOT NULL DEFAULT ''
+      `);
+    }
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(
+      INCIDENT_ADVICE_MIGRATION,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function migrateIncidentCategories(db) {
+  if (migrationApplied(db, INCIDENT_CATEGORY_MIGRATION)) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const categoryMap = `
+      CASE category
+        WHEN 'Authentication' THEN 'Authentication & Device Binding'
+        WHEN 'Onboarding' THEN 'eKYC & Onboarding'
+        WHEN 'Data Synchronisation' THEN 'Account & Core Banking Sync'
+        WHEN 'Access' THEN 'Authentication & Device Binding'
+        ELSE category
+      END
+    `;
+    db.exec(`
+      UPDATE incidents SET category = ${categoryMap}
+      WHERE category IN ('Authentication', 'Onboarding', 'Data Synchronisation', 'Access');
+      UPDATE playbooks SET category = ${categoryMap}
+      WHERE category IN ('Authentication', 'Onboarding', 'Data Synchronisation', 'Access');
+    `);
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").run(
+      INCIDENT_CATEGORY_MIGRATION,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 function migrateIncidentEscalationStatus(db) {
@@ -464,7 +582,7 @@ function seedDatabase(db) {
     [
       "SIM-1001",
       "Repeated sign-in timeout after password reset",
-      "Authentication",
+      "Authentication & Device Binding",
       "High",
       "Resolved",
       "Users saw a timeout after resetting their password and immediately signing in.",
@@ -479,7 +597,7 @@ function seedDatabase(db) {
     [
       "SIM-1002",
       "Sign-in fails with an expired session token",
-      "Authentication",
+      "Authentication & Device Binding",
       "Medium",
       "Investigating",
       "A simulated user received an expired-token message during application sign-in.",
@@ -494,7 +612,7 @@ function seedDatabase(db) {
     [
       "SIM-1003",
       "Onboarding document verification mismatch",
-      "Onboarding",
+      "eKYC & Onboarding",
       "Medium",
       "Escalated",
       "A sample onboarding record did not match the expected document type.",
@@ -509,7 +627,7 @@ function seedDatabase(db) {
     [
       "SIM-1004",
       "Delayed update in the data synchronisation queue",
-      "Data Synchronisation",
+      "Account & Core Banking Sync",
       "Low",
       "Resolved",
       "A sample update appeared in the source system but not in the destination view.",
@@ -535,7 +653,7 @@ function seedDatabase(db) {
   `);
   insertPlaybook.run(
     "Investigating authentication failures",
-    "Authentication",
+    "Authentication & Device Binding",
     "1. Confirm the reported time and error message.\n2. Check whether the session token is current.\n3. Reproduce with a fresh session.\n4. Record the outcome and resolution.",
     "Expired or stale session token; incorrect token expiry configuration.",
     "Escalate to L3 when a fresh session still fails or token validation is inconsistent.",
@@ -543,7 +661,7 @@ function seedDatabase(db) {
   );
   insertPlaybook.run(
     "Investigating delayed synchronisation",
-    "Data Synchronisation",
+    "Account & Core Banking Sync",
     "1. Confirm the source and destination record identifiers.\n2. Check queue health.\n3. Verify whether the job is delayed or failed.\n4. Retry only after confirming the safe retry procedure.",
     "Transient queue backlog; rejected record mapping.",
     "Escalate to L3 if the job fails repeatedly or data integrity is uncertain.",
@@ -574,4 +692,210 @@ function seedDatabase(db) {
     "Verify the destination before submitting a duplicate update.",
     userIds.get("l3.engineer"),
   );
+}
+
+function seedBankingDemoData(db) {
+  if (migrationApplied(db, BANKING_DEMO_SEED_MIGRATION)) return;
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (migrationApplied(db, BANKING_DEMO_SEED_MIGRATION)) {
+      db.exec("COMMIT");
+      return;
+    }
+
+    const demoTeamCount = db.prepare(`
+      SELECT COUNT(*) AS count FROM users
+      WHERE username IN ('l2.engineer', 'l3.engineer', 'support.manager')
+    `).get().count;
+    if (demoTeamCount !== 3) {
+      db.exec("COMMIT");
+      return;
+    }
+
+    seedBankingDemoRecords(db);
+    db.prepare("INSERT INTO schema_migrations (name) VALUES (?)")
+      .run(BANKING_DEMO_SEED_MIGRATION);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function seedBankingDemoRecords(db) {
+  db.prepare(`
+    INSERT OR IGNORE INTO users (username, display_name, role, password_hash)
+    VALUES ('support.agent', 'Casey Support Agent', 'L1', ?)
+  `).run(hashPassword(demoPassword));
+  const users = new Map(
+    db.prepare("SELECT id, username FROM users")
+      .all()
+      .map((user) => [user.username, user.id]),
+  );
+  const agentId = users.get("support.agent");
+  const l2Id = users.get("l2.engineer");
+  const l3Id = users.get("l3.engineer");
+
+  const bankingIncidents = [
+    {
+      reference: "BANK-SIM-2001",
+      title: "Biometric Liveness Verification Fails on National ID Onboarding",
+      category: "eKYC & Onboarding",
+      severity: "High",
+      status: "Resolved",
+      description: 'Simulated customers fail face scan during registration; the app displays "Face match threshold not met (ERR-eKYC-402)".',
+      investigation: "Simulated third-party facial-recognition API latency caused timeouts. Camera contrast checks also failed under low-light ambient conditions.",
+      rootCause: "The vendor SDK timeout was too short during elevated API latency, and the mobile lighting threshold was overly strict.",
+      resolution: "Adjusted the vendor SDK timeout from 3 seconds to 8 seconds and lowered the lighting threshold in simulated mobile build v2.4.",
+      workaround: "Ask the customer to retry in a well-lit area after checking camera permissions.",
+      advice: "Please move to a well-lit area with a neutral background, allow camera access, and try the face scan again. If it still fails, we can raise this for review.",
+      assignedTo: null,
+    },
+    {
+      reference: "BANK-SIM-2002",
+      title: "User Unable to Log In Despite Correct Password (Silent Cooling-Off Lock)",
+      category: "Authentication & Device Binding",
+      severity: "Medium",
+      status: "Investigating",
+      description: "A simulated customer enters valid credentials, but login returns to the password screen without a useful error message.",
+      investigation: "The customer completed a self-service password reset earlier today. The simulated 12-hour security cooling-off lock was active, but the mobile UI did not display its countdown banner.",
+      rootCause: "The app did not render the active cooling-off state after a successful password reset.",
+      resolution: "",
+      workaround: "Explain the security cooling-off period and confirm the expected time when sign-in will be available.",
+      advice: "After verifying the customer through the approved identity-verification process, explain that a 12-hour security cooling-off period applies after a password reset and confirm the expected sign-in time. Do not record identity-document details in IRIS.",
+      assignedTo: null,
+    },
+    {
+      reference: "BANK-SIM-2003",
+      title: "DuitNow Instant Transfer Debited but Beneficiary Account Uncredited",
+      category: "DuitNow & Fund Transfers",
+      severity: "Critical",
+      status: "Escalated",
+      description: 'A simulated RM 500 DuitNow transfer was debited, but the recipient bank has not credited it. The app shows "Processing".',
+      investigation: "The simulated PayNet switch had intermittent gateway timeouts; the reversal job was queued in a retry backlog. L3 reconciliation is required.",
+      rootCause: "A gateway timeout left the simulated transfer pending while the reversal job waited in a retry backlog.",
+      resolution: "",
+      workaround: "Advise the customer not to submit a duplicate transfer while the transaction is being reconciled.",
+      advice: "The transfer is still being checked. Please do not send it again, as this could create a duplicate payment. We have escalated the transaction for reconciliation and will provide an update through the approved support channel.",
+      assignedTo: l3Id,
+      escalatedTo: "L3 Support",
+    },
+    {
+      reference: "BANK-SIM-2004",
+      title: "App Crash on Biometric Login After Mobile OS Upgrade",
+      category: "Authentication & Device Binding",
+      severity: "High",
+      status: "Open",
+      description: "Simulated customers using iOS 18 experience an immediate app crash when the Face ID prompt is triggered.",
+      investigation: "Initial review found a deprecated Keychain biometric access-control flag in the legacy authentication module.",
+      rootCause: "The legacy authentication module uses a deprecated biometric Keychain access-control flag.",
+      resolution: "",
+      workaround: "Use an alternative sign-in method only if offered by the official app; do not remove or rebind the device as a workaround.",
+      advice: "Please use another sign-in option only if the official app offers one, and keep the app updated. Do not remove or rebind your device to work around this issue; we are investigating the crash.",
+      assignedTo: null,
+    },
+  ];
+  const insertIncident = db.prepare(`
+    INSERT INTO incidents (
+      ticket_reference, title, category, severity, status, description,
+      investigation_notes, root_cause, resolution, workaround, customer_advice,
+      escalated_to, assigned_to, created_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const incident of bankingIncidents) {
+    if (db.prepare("SELECT id FROM incidents WHERE ticket_reference = ?").get(incident.reference)) {
+      continue;
+    }
+    insertIncident.run(
+      incident.reference,
+      incident.title,
+      incident.category,
+      incident.severity,
+      incident.status,
+      incident.description,
+      incident.investigation,
+      incident.rootCause,
+      incident.resolution,
+      incident.workaround,
+      incident.advice,
+      incident.escalatedTo || "",
+      incident.assignedTo,
+      agentId,
+    );
+  }
+  const transferIncident = db.prepare(`
+    SELECT id FROM incidents WHERE ticket_reference = 'BANK-SIM-2003'
+  `).get();
+  if (
+    transferIncident &&
+    !db.prepare("SELECT id FROM incident_escalations WHERE incident_id = ?")
+      .get(transferIncident.id)
+  ) {
+    db.prepare(`
+      INSERT INTO incident_escalations (
+        incident_id, requested_by, target_l3_id, reason, steps_attempted,
+        status, responded_by, responded_at
+      ) VALUES (?, ?, ?, ?, ?, 'Accepted', ?, CURRENT_TIMESTAMP)
+    `).run(
+      transferIncident.id,
+      l2Id,
+      l3Id,
+      "Requires L3 ledger reconciliation and an authorised, controlled reversal if reconciliation confirms it.",
+      "Reviewed the simulated PayNet timeout and retry backlog; confirmed that no duplicate transfer should be initiated.",
+      l3Id,
+    );
+  }
+
+  const playbooks = [
+    [
+      "Playbook: Investigating eKYC and Face Verification Failures",
+      "eKYC & Onboarding",
+      "1. Confirm the application version, device OS, timestamp, and customer-visible error using the approved case reference only.\n2. Check OCR quality and document-capture results in the authorised support view; do not copy identity-document images or numbers into IRIS.\n3. Check the approved third-party vendor status dashboard for latency or service advisories; do not alter vendor submissions outside the documented procedure.\n4. If authorised, review whether a screening result is pending or requires Compliance review. Escalate possible false positives to the authorised Compliance team; never disclose screening-list details or bypass a screening control.\n5. For customer guidance, suggest adequate lighting, a neutral background, and checking camera permission.\n6. Escalate repeated failures, suspected screening mismatches, vendor incidents, or possible identity-data integrity issues to L2; L2 engages L3 or Compliance as appropriate.",
+      "Vendor API latency; poor lighting or OCR capture quality; unsupported document mapping; screening cases requiring authorised Compliance review.",
+      "Do not request or store identity-document numbers, images, OTPs, or biometric data in IRIS. Do not override AML/CFT screening. Escalate suspected false positives through the approved Compliance process.",
+      l3Id,
+    ],
+    [
+      "Playbook: Investigating Uncredited DuitNow / Instant Transfers",
+      "DuitNow & Fund Transfers",
+      "1. Verify the customer-reported transaction using the approved support workflow and transaction reference (RRN); never ask for or record a PIN, password, or OTP.\n2. Check the transaction state and debit result in the authorised read-only support view; do not query or change production databases directly.\n3. Check the approved PayNet/switch status dashboard and timeout/retry queue metrics for an active service incident.\n4. If the debit is confirmed but beneficiary credit is uncertain, prevent duplicate-payment advice and escalate immediately to L2; L2 requests L3 ledger reconciliation.\n5. L3 performs reconciliation under the bank's authorised maker-checker and incident procedures. Any reversal must use the approved controlled workflow; never issue a manual database update.\n6. Tell the customer the transaction is being reconciled, advise them not to resend it, and provide updates only through the approved support channel and reconciliation window.",
+      "Intermittent payment-switch timeout; delayed beneficiary-bank acknowledgement; retry or reversal backlog.",
+      "Do not promise a settlement time outside approved service guidance. No support agent should trigger a reversal or modify a ledger directly; L3 follows the approved maker-checker process.",
+      l3Id,
+    ],
+  ];
+  const insertPlaybook = db.prepare(`
+    INSERT INTO playbooks (
+      title, category, investigation_steps, common_root_causes,
+      escalation_guidance, created_by
+    ) VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const playbook of playbooks) {
+    if (db.prepare("SELECT id FROM playbooks WHERE title = ?").get(playbook[0])) {
+      continue;
+    }
+    insertPlaybook.run(...playbook);
+  }
+
+  const resolutionTitle = "Customer guidance for eKYC face-scan failures";
+  if (!db.prepare("SELECT id FROM resolutions WHERE title = ?").get(resolutionTitle)) {
+    const incident = db.prepare(`
+      SELECT id, customer_advice FROM incidents WHERE ticket_reference = 'BANK-SIM-2001'
+    `).get();
+    db.prepare(`
+      INSERT INTO resolutions (
+        incident_id, title, root_cause, resolution_steps, workaround,
+        lessons_learned, review_status, created_by
+      ) VALUES (?, ?, ?, ?, ?, ?, 'Published', ?)
+    `).run(
+      incident.id,
+      resolutionTitle,
+      "The simulated vendor SDK timeout and mobile lighting threshold caused legitimate onboarding attempts to fail.",
+      "Increase the vendor SDK timeout to the approved value and ship the verified lighting-threshold adjustment through the normal release process.",
+      incident.customer_advice,
+      "Do not ask customers to share identity-document images or biometric data through support channels.",
+      l3Id,
+    );
+  }
 }

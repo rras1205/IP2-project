@@ -11,6 +11,7 @@ import { paginationNavigation, sortingForm } from "./pagination.js";
 import { INCIDENT_NOTE_TYPES } from "../services/incident-notes.js";
 
 function assignmentFilterTabs(user, query, pagination, selectedFilter) {
+  if (user.role === "L1") return "";
   const tabs = [
     ["mine", "Assigned to Me"],
     ["unassigned", "Unassigned"],
@@ -40,10 +41,15 @@ export function incidentListPage(
   sortOptions,
   assignmentFilter,
 ) {
-  const canWrite = ["L2", "L3"].includes(user.role);
+  const canWrite = ["L1", "L2", "L3"].includes(user.role);
+  const customerFacing = user.role === "L1";
   const filters = { q: query, assignment: assignmentFilter };
-  const content = `<section class="panel">${assignmentFilterTabs(user, query, pagination, assignmentFilter)}<form method="get" class="search-form"><input type="hidden" name="limit" value="${pagination.limit}"><input type="hidden" name="sort" value="${escapeHtml(pagination.sort)}"><input type="hidden" name="order" value="${escapeHtml(pagination.order)}"><input type="hidden" name="assignment" value="${escapeHtml(assignmentFilter)}"><label for="incident-q">Filter incidents</label><div class="search-row"><input id="incident-q" name="q" value="${escapeHtml(query)}" placeholder="Title, category, description or root cause"><button class="button" type="submit">Filter</button>${canWrite ? '<a class="button secondary" href="/incidents/new">New incident</a>' : ""}</div></form>${sortingForm("/incidents", pagination, filters, sortOptions)}</section>${rows.length ? `<div class="record-list">${rows.map(incidentCard).join("")}</div>` : emptyState("No incidents match this filter.")}${paginationNavigation("/incidents", pagination, filters)}`;
-  return page(user, "Incident repository", content);
+  const content = `<section class="panel">${assignmentFilterTabs(user, query, pagination, assignmentFilter)}<form method="get" class="search-form"><input type="hidden" name="limit" value="${pagination.limit}"><input type="hidden" name="sort" value="${escapeHtml(pagination.sort)}"><input type="hidden" name="order" value="${escapeHtml(pagination.order)}">${customerFacing ? "" : `<input type="hidden" name="assignment" value="${escapeHtml(assignmentFilter)}">`}<label for="incident-q">${customerFacing ? "Filter your reported issues" : "Filter incidents"}</label><div class="search-row"><input id="incident-q" name="q" value="${escapeHtml(query)}" placeholder="${customerFacing ? "Issue summary, category or customer-reported symptoms" : "Title, category, description or root cause"}"><button class="button" type="submit">Filter</button>${canWrite ? `<a class="button secondary" href="/incidents/new">${customerFacing ? "Log customer issue" : "New incident"}</a>` : ""}</div></form>${customerFacing ? "" : sortingForm("/incidents", pagination, filters, sortOptions)}</section>${rows.length ? `<div class="record-list">${rows.map((incident) => incidentCard(incident, { customerFacing })).join("")}</div>` : emptyState("No incidents match this filter.")}${paginationNavigation("/incidents", pagination, filters)}`;
+  return page(
+    user,
+    customerFacing ? "My customer-reported issues" : "Incident repository",
+    content,
+  );
 }
 
 function assignmentControls(user, incident, engineers) {
@@ -176,6 +182,33 @@ function activityFeed(notes) {
     .join("")}</ol>`;
 }
 
+function customerSupportIncidentDetailPage(
+  user,
+  incident,
+  resolutions,
+  playbookRecommendations,
+) {
+  const advice = incident.customer_advice;
+  const advicePanel = `<section class="panel customer-guidance"><h2>Customer Script / Recommended Advice</h2><p>${advice ? escapeHtml(advice).replace(/\n/g, "<br>") : "No customer-ready guidance is documented yet. Search published knowledge or escalate to L2 before advising the customer."}</p></section>`;
+  const alreadyEscalated = incident.escalated_to === "L2 Support";
+  const canEscalate =
+    !alreadyEscalated &&
+    ["Open", "Investigating"].includes(incident.status);
+  const escalationPanel = canEscalate
+    ? `<section class="panel escalation-panel"><h2>Escalate to L2 Support</h2><p>Use this route for unresolved customer anomalies. The issue will be assigned to an L2 engineer and your reason will be recorded in the internal work notes.</p><form method="post" action="/incidents/${incident.id}/escalate-l2">${csrfInput({ csrfToken: user.csrfToken })}<label for="l2-escalation-reason">Reason for L2 support<textarea id="l2-escalation-reason" name="reason" rows="3" maxlength="2000" required></textarea></label><label for="l2-escalation-checks">Customer-safe checks already completed<textarea id="l2-escalation-checks" name="steps_attempted" rows="3" maxlength="2000" required></textarea></label><button class="button" type="submit">Escalate to L2</button></form></section>`
+    : incident.escalated_to
+      ? `<section class="panel"><h2>Support handoff</h2><p>This issue has been escalated to ${escapeHtml(incident.escalated_to)}.</p></section>`
+      : "";
+  const playbooks = playbookRecommendations.length
+    ? `<section class="panel"><h2>Related support playbooks</h2><ul>${playbookRecommendations.map((playbook) => `<li><a href="/playbooks/${playbook.id}">${escapeHtml(playbook.title)}</a></li>`).join("")}</ul></section>`
+    : "";
+  const linkedResolutions = resolutions.length
+    ? `<section class="panel"><h2>Published customer guidance</h2><div class="record-list">${resolutions.map((resolution) => resolutionCard(resolution, { customerFacing: true })).join("")}</div></section>`
+    : "";
+  const content = `<div class="record-meta"><span class="tag">${escapeHtml(incident.category)}</span><span class="tag severity-${escapeHtml(incident.severity.toLowerCase())}">${escapeHtml(incident.severity)}</span><span class="tag">${escapeHtml(incident.escalated_to === "L2 Support" ? "Escalated to L2" : incident.status)}</span></div>${detailList([["Support case reference", incident.ticket_reference], ["Customer-reported symptoms", incident.description], ["Reported", incident.created_at]])}${advicePanel}${escalationPanel}${playbooks}${linkedResolutions}<p class="muted">Do not record customer identity, account, card, authentication, or biometric data in IRIS.</p>`;
+  return page(user, incident.title, content);
+}
+
 export function incidentDetailPage(
   user,
   incident,
@@ -191,9 +224,20 @@ export function incidentDetailPage(
   linkedPlaybooks,
   playbookRecommendations,
 ) {
+  if (user.role === "L1") {
+    return customerSupportIncidentDetailPage(
+      user,
+      incident,
+      resolutions,
+      playbookRecommendations,
+    );
+  }
   const canWrite = ["L2", "L3"].includes(user.role);
+  const customerAdvicePanel = incident.customer_advice || incident.workaround
+    ? `<section class="panel customer-guidance"><h2>Customer Script / Recommended Advice</h2><p>${escapeHtml(incident.customer_advice || incident.workaround).replace(/\n/g, "<br>")}</p></section>`
+    : "";
   const content = `<div class="section-heading"><div class="record-meta"><span class="tag">${escapeHtml(incident.category)}</span><span class="tag severity-${escapeHtml(incident.severity.toLowerCase())}">${escapeHtml(incident.severity)}</span><span class="tag">${escapeHtml(incident.status)}</span>${incident.is_major_incident ? '<span class="tag major-incident">Major Incident</span>' : ""}</div>${canWrite ? `<a class="button secondary" href="/incidents/${incident.id}/edit">Edit incident</a>` : ""}</div>
-    ${assignmentControls(user, incident, engineers)}${incidentRelationshipPanel(user, incident, parent, children, parentCandidates)}${detailList([["Assigned to", incident.assigned_to_name || "Unassigned"], ["Ticket reference", incident.ticket_reference], ["Description", incident.description], ["Investigation findings", incident.investigation_notes], ["Root cause", incident.root_cause], ["Resolution", incident.resolution], ["Workaround", incident.workaround], ["Lessons learned", incident.lessons_learned], ["Documented by", incident.author], ["Created", incident.created_at], ["Last updated", incident.updated_at]])}
+    ${customerAdvicePanel}${assignmentControls(user, incident, engineers)}${incidentRelationshipPanel(user, incident, parent, children, parentCandidates)}${detailList([["Assigned to", incident.assigned_to_name || "Unassigned"], ["Ticket reference", incident.ticket_reference], ["Description", incident.description], ["Investigation findings", incident.investigation_notes], ["Root cause", incident.root_cause], ["Resolution", incident.resolution], ["Workaround", incident.workaround], ["Customer-facing advice", incident.customer_advice], ["Lessons learned", incident.lessons_learned], ["Documented by", incident.author], ["Created", incident.created_at], ["Last updated", incident.updated_at]])}
     ${playbookRecommendationPanel(user, incident, playbookRecommendations)}${linkedPlaybookGuidance(linkedPlaybooks)}
     ${escalationPanel(user, incident, escalations, l3Specialists)}
     <section class="panel activity-panel"><h2>Work notes &amp; shift handover</h2>${addNoteForm(user, incident)}${activityFeed(notes)}</section>
@@ -246,11 +290,11 @@ export function missingIncidentPage(user) {
   return page(user, "Incident not found", notice("The requested incident does not exist.", "error"));
 }
 
-export function invalidIncidentPage(user, errors, incidentId) {
+export function invalidIncidentPage(user, errors, incidentId, form = "") {
   const returnPath = incidentId ? `/incidents/${incidentId}/edit` : "/incidents/new";
   return page(
     user,
     "Check incident details",
-    `${notice(errors.join(" "), "error")}<p><a href="${returnPath}">Return to the incident form</a></p>`,
+    `${notice(errors.join(" "), "error")}${form || `<p><a href="${returnPath}">Return to the incident form</a></p>`}`,
   );
 }

@@ -26,6 +26,10 @@ const ASSETS = {
     body: await readFile(join(PUBLIC, "reports.js")),
     contentType: "text/javascript; charset=utf-8",
   },
+  supportCallTriage: {
+    body: await readFile(join(PUBLIC, "support-call-triage.js")),
+    contentType: "text/javascript; charset=utf-8",
+  },
 };
 
 export function createIrisServer({

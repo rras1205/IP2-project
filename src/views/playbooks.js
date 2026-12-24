@@ -33,12 +33,12 @@ export function missingPlaybookPage(user) {
   return page(user, "Playbook not found", notice("The requested playbook does not exist.", "error"));
 }
 
-export function invalidPlaybookPage(user, errors, playbookId) {
+export function invalidPlaybookPage(user, errors, playbookId, form = "") {
   const returnPath = playbookId ? `/playbooks/${playbookId}/edit` : "/playbooks/new";
   return page(
     user,
     "Check playbook details",
-    `${notice(errors.join(" "), "error")}<p><a href="${returnPath}">Return to the playbook form</a></p>`,
+    `${notice(errors.join(" "), "error")}${form || `<p><a href="${returnPath}">Return to the playbook form</a></p>`}`,
   );
 }
 

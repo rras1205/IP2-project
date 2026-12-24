@@ -132,6 +132,10 @@ export function detail(context) {
     sendHtml(context.response, 404, missingResolutionPage(context.user));
     return;
   }
+  if (context.user.role === "L1" && resolution.review_status !== "Published") {
+    sendHtml(context.response, 404, missingResolutionPage(context.user));
+    return;
+  }
   if (context.params.action === "edit") {
     if (!canWrite(context)) return;
     sendHtml(
@@ -173,13 +177,22 @@ async function save(context, resolutionId) {
     return;
   }
 
-  const { values, errors } = validate(form, RESOLUTION_FIELDS);
+  const { values, errors, fieldErrors } = validate(form, RESOLUTION_FIELDS);
   if (errors.length) {
     const message = errors.join(" ");
     sendHtml(
       context.response,
       400,
-      invalidResolutionPage(context.user, message),
+      invalidResolutionPage(
+        context.user,
+        message,
+        resolutionForm(
+          context.db,
+          formSession(context),
+          { ...values, ...(resolutionId ? { id: resolutionId } : {}) },
+          fieldErrors,
+        ),
+      ),
     );
     return;
   }
@@ -188,10 +201,21 @@ async function save(context, resolutionId) {
     incidentId &&
     !context.db.prepare("SELECT id FROM incidents WHERE id=?").get(incidentId)
   ) {
+    const message = "The selected incident does not exist.";
+    fieldErrors.incident_id = message;
     sendHtml(
       context.response,
       400,
-      invalidResolutionPage(context.user, "The selected incident does not exist."),
+      invalidResolutionPage(
+        context.user,
+        message,
+        resolutionForm(
+          context.db,
+          formSession(context),
+          { ...values, ...(resolutionId ? { id: resolutionId } : {}) },
+          fieldErrors,
+        ),
+      ),
     );
     return;
   }
