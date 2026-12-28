@@ -102,10 +102,14 @@ provider receives the uploaded recording. Audio and full transcripts are not
 stored; extracted findings and summaries are retained to support incident
 creation.
 
-### Real audio transcription for a local demo (macOS)
+### Real audio transcription for a local demo
 
-Install the local Whisper server and FFmpeg, download the multilingual base
-model once, then start IRIS and Whisper together:
+The audio-demo command starts a local Whisper server, waits until it is ready,
+then starts IRIS with real audio transcription enabled. It stops Whisper when
+IRIS exits. Both services listen only on the local machine. MP3/WAV decoding
+uses FFmpeg.
+
+#### macOS
 
 ```sh
 brew install whisper.cpp ffmpeg
@@ -116,13 +120,38 @@ curl -fL \
 npm run start:audio-demo
 ```
 
+#### Windows
+
+Install FFmpeg and CMake, plus Visual Studio Build Tools with the **Desktop
+development with C++** workload (MSVC and the Windows SDK). Then build
+whisper.cpp and download the multilingual base model:
+
+```powershell
+winget install --id Gyan.FFmpeg.Shared --exact
+winget install --id Kitware.CMake --exact
+git clone https://github.com/ggml-org/whisper.cpp.git
+Set-Location whisper.cpp
+cmake -B build
+cmake --build build --config Release --target whisper-server
+$env:WHISPER_SERVER_BIN = (Resolve-Path .\build\bin\Release\whisper-server.exe).Path
+$modelDir = Join-Path $env:LOCALAPPDATA 'IRIS\whisper'
+New-Item -ItemType Directory -Force $modelDir | Out-Null
+Invoke-WebRequest `
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin `
+  -OutFile (Join-Path $modelDir 'ggml-base.bin')
+Set-Location ..
+npm.cmd run start:audio-demo
+```
+
 Open <http://localhost:3000>, sign in as an L1/L2/L3 user, and choose **Call
-triage**. The local service listens only on `127.0.0.1:8080`; MP3/WAV decoding
-uses FFmpeg. Use `IRIS_WHISPER_MODEL` or `IRIS_WHISPER_PORT` to override the
-model path or service port. The base model is multilingual and runs locally,
-but will be slower and less accurate than larger Whisper models. The demo
-startup command stops the Whisper service when IRIS exits. Uploading real
-customer calls still requires appropriate consent and approved data handling.
+triage**. If the Whisper executable is elsewhere, set `WHISPER_SERVER_BIN` to
+its full path. The default model path is
+`%LOCALAPPDATA%\IRIS\whisper\ggml-base.bin` on Windows. Set
+`IRIS_WHISPER_MODEL` or `IRIS_WHISPER_PORT` to override the model path or
+service port. Restart the terminal after installing tools so their paths are
+refreshed. The base model is multilingual and runs locally, but will be slower
+and less accurate than larger Whisper models. Uploading real customer calls
+still requires appropriate consent and approved data handling.
 
 The banking scenarios, users, and transactions are fictional demonstrations.
 IRIS is not connected to a bank, PayNet, eKYC vendors, mobile telemetry, or core
